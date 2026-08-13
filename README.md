@@ -83,9 +83,3 @@ In short: only the most basic piece of the **Tabular Tower** is done (a single f
 1. **Complete the tabular pipeline**: generalize `get_recent_goals` to more features (away-team goals/points/goals conceded over the last N matches) and apply it to the full dataset (not just the first 100 matches).
 2. **Text extraction script**: use `gnews`, `BeautifulSoup`, or a similar tool to fetch Spanish-language headlines about Club América in the 24-48h window before each match date in the tabular dataset.
 3. **PyTorch modeling**: implement the `nn.Module` classes for the two-tower architecture — load and truncate RoBERTuito, define the projection layers, the additive fusion, and export the resulting NumPy arrays to feed XGBoost/LightGBM.
-
-## Agent's understanding summary
-
-This document summarizes the context agreed upon with a previous agent. The project is at a **very early stage**: the architecture is well specified (multimodal two-tower with early fusion), but only about ~5% is implemented — data loading, chronological sorting, and one rolling-window function tested on a sample. Missing: (a) the rest of the tabular features, (b) the entire text tower (scraping + sentiment model), and (c) the PyTorch modeling of both towers, the fusion, and the connection to the boosting classifier.
-
-The project originally started in Spanish; going forward, all code, comments, and documentation are in English, since the work now targets an international congress submission.
