@@ -1,0 +1,15 @@
+# Virtual environment
+.venv/
+venv/
+env/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Data (datasets are large / local-only, not part of source)
+data/
+
+# OS
+.DS_Store
