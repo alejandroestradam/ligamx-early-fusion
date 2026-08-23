@@ -9,7 +9,7 @@ difference in their numbers wouldn't be attributable to features alone.
 
 import numpy as np
 import pandas as pd
-from sklearn.metrics import accuracy_score, log_loss
+from sklearn.metrics import accuracy_score, log_loss, precision_recall_fscore_support
 from xgboost import XGBClassifier
 
 TEST_FRACTION = 0.2
@@ -45,6 +45,9 @@ def train_and_evaluate(df, feature_columns):
     constant_proba = np.tile(train_class_proba, (len(y_test), 1))
     majority_accuracy = accuracy_score(y_test, majority_pred)
     majority_log_loss = log_loss(y_test, constant_proba)
+    majority_precision_macro, majority_recall_macro, majority_f1_macro, _ = precision_recall_fscore_support(
+        y_test, majority_pred, average='macro', zero_division=0
+    )
 
     val_split_idx = int(len(X_train) * (1 - VAL_FRACTION_OF_TRAIN))
     X_fit, X_val = X_train.iloc[:val_split_idx], X_train.iloc[val_split_idx:]
@@ -70,6 +73,13 @@ def train_and_evaluate(df, feature_columns):
     pred_proba = model.predict_proba(X_test)
     pred = pred_proba.argmax(axis=1)
 
+    precision, recall, f1, _ = precision_recall_fscore_support(
+        y_test, pred, labels=[0, 1, 2], zero_division=0
+    )
+    precision_macro, recall_macro, f1_macro, _ = precision_recall_fscore_support(
+        y_test, pred, average='macro', zero_division=0
+    )
+
     return {
         'model': model,
         'feature_columns': feature_columns,
@@ -78,8 +88,17 @@ def train_and_evaluate(df, feature_columns):
         'majority_class': majority_class,
         'majority_accuracy': majority_accuracy,
         'majority_log_loss': majority_log_loss,
+        'majority_precision_macro': majority_precision_macro,
+        'majority_recall_macro': majority_recall_macro,
+        'majority_f1_macro': majority_f1_macro,
         'accuracy': accuracy_score(y_test, pred),
         'log_loss': log_loss(y_test, pred_proba),
+        'precision_macro': precision_macro,
+        'recall_macro': recall_macro,
+        'f1_macro': f1_macro,
+        'precision_per_class': dict(zip('HDA', precision)),
+        'recall_per_class': dict(zip('HDA', recall)),
+        'f1_per_class': dict(zip('HDA', f1)),
         'y_test': y_test,
         'pred': pred,
         'pred_proba': pred_proba,

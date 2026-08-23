@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pandas as pd
 import torch
+from sklearn.metrics import precision_recall_fscore_support
 from torch import nn
 from torch.utils.data import DataLoader, TensorDataset
 
@@ -159,7 +160,17 @@ def main():
         accuracy = (test_pred == test_labels).float().mean().item()
         log_loss = criterion(test_logits, test_labels).item()
 
+    precision_macro, recall_macro, f1_macro, _ = precision_recall_fscore_support(
+        test_labels.numpy(), test_pred.numpy(), average='macro', zero_division=0
+    )
+    _, recall_per_class, _, _ = precision_recall_fscore_support(
+        test_labels.numpy(), test_pred.numpy(), labels=[0, 1, 2], zero_division=0
+    )
+
     print(f'\nTabularTower (MLP head) test accuracy: {accuracy:.4f}, log loss: {log_loss:.4f}')
+    print(f'Precision (macro): {precision_macro:.4f}, recall (macro): {recall_macro:.4f}, '
+          f'F1 (macro): {f1_macro:.4f}')
+    print(f'Recall per class (H, D, A): {recall_per_class}')
 
     # Extract E_tab for every match in the dataset (train+test) — the
     # artifact the eventual fusion step consumes, so it covers the full

@@ -35,10 +35,17 @@ print(f'Test:  {len(df) - split_idx} matches ({df["date"].iloc[split_idx].date()
 result = train_and_evaluate(df, FEATURE_COLUMNS)
 
 print(f'\nMajority-class baseline ("{LABEL_TO_RESULT[result["majority_class"]]}" always): '
-      f'accuracy = {result["majority_accuracy"]:.4f}, log loss = {result["majority_log_loss"]:.4f}')
+      f'accuracy = {result["majority_accuracy"]:.4f}, '
+      f'precision (macro) = {result["majority_precision_macro"]:.4f}, '
+      f'recall (macro) = {result["majority_recall_macro"]:.4f}, '
+      f'F1 (macro) = {result["majority_f1_macro"]:.4f}, '
+      f'log loss = {result["majority_log_loss"]:.4f}')
 print(f'\nEarly stopping at iteration: {result["best_iteration"]}')
-print(f'\nXGBoost accuracy: {result["accuracy"]:.4f}')
-print(f'XGBoost log loss: {result["log_loss"]:.4f}')
+print(f'\nXGBoost accuracy:          {result["accuracy"]:.4f}')
+print(f'XGBoost precision (macro): {result["precision_macro"]:.4f}')
+print(f'XGBoost recall (macro):    {result["recall_macro"]:.4f}')
+print(f'XGBoost F1 (macro):        {result["f1_macro"]:.4f}')
+print(f'XGBoost log loss:          {result["log_loss"]:.4f}')
 print('\nClassification report:')
 print(classification_report(result['y_test'], result['pred'], target_names=['H', 'D', 'A']))
 print('Confusion matrix (rows=actual, cols=predicted; order H, D, A):')

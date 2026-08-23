@@ -42,6 +42,10 @@ for name, columns in FEATURE_GROUPS.items():
         'feature set': name,
         'n_features': result['n_features'],
         'accuracy': result['accuracy'],
+        'precision_macro': result['precision_macro'],
+        'recall_macro': result['recall_macro'],
+        'f1_macro': result['f1_macro'],
+        'recall_D': result['recall_per_class']['D'],
         'log_loss': result['log_loss'],
         'trees used': result['best_iteration'],
     })
@@ -49,5 +53,8 @@ for name, columns in FEATURE_GROUPS.items():
 
 summary = pd.DataFrame(rows).set_index('feature set')
 print(f'\nMajority-class baseline: accuracy = {result["majority_accuracy"]:.4f}, '
+      f'precision (macro) = {result["majority_precision_macro"]:.4f}, '
+      f'recall (macro) = {result["majority_recall_macro"]:.4f}, '
+      f'F1 (macro) = {result["majority_f1_macro"]:.4f}, '
       f'log loss = {result["majority_log_loss"]:.4f}\n')
 print(summary.round(4))
