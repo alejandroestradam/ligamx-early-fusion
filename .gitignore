@@ -10,6 +10,11 @@ __pycache__/
 
 # Data (datasets are large / local-only, not part of source)
 data/
+.tex
+.pdf
 
 # OS
 .DS_Store
+
+# Secrets
+.env

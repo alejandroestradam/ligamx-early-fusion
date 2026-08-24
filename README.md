@@ -20,13 +20,11 @@ Tabular (historical CSV)              Text (press, 24-48h pre-match)
    (classification head                (final Softmax layer
     removed)                            removed)
         │                                     │
-   E_tab (dense embedding)          E_text ∈ ℝ^768 ([CLS] token)
-        │                                     │
-  Linear(E_tab → D)                  Linear(E_text → D)      D = 128
+   E_tab ∈ ℝ^64                     E_text ∈ ℝ^768 ([CLS] token)
         └───────────────┬─────────────────────┘
-                    torch.add (element-wise fusion)
+                    concatenate [E_tab ; E_text]
                          │
-                    E_fusion (detached from the PyTorch graph)
+                    E_fusion ∈ ℝ^832 (detached from the PyTorch graph)
                          │
               XGBoost / LightGBM (final classifier,
               native regularization) → {Win, Draw, Loss}
@@ -51,8 +49,7 @@ Tabular (historical CSV)              Text (press, 24-48h pre-match)
 
 ### 3. Multimodal Fusion & Final Classifier
 
-- **Dimensional alignment**: `E_tab` and `E_text` each go through separate linear projection layers (`nn.Linear`) into a shared dimensional space `D` (e.g. `D = 128`).
-- **Fusion**: the projected vectors are combined via **element-wise addition** (`torch.add`), producing `E_fusion`.
+- **Fusion**: `E_tab` (64-dim) and `E_text` (768-dim) are combined by direct **concatenation**, `[E_tab ; E_text]`, producing an 832-dim `E_fusion`. No projection layer or dimension-matching step: concatenation doesn't require the two embeddings to share a size, only element-wise addition would have. This is also the standard operationalization of early fusion in the multimodal literature the thesis follows, unlike addition, which would need the two embedding spaces to be trained into genuine alignment first — a dependency this design doesn't take on.
 - **Classification**: `E_fusion` is detached from the PyTorch graph and fed into a Gradient Boosting classifier (XGBoost or LightGBM) with native regularization, which predicts the final match outcome.
 
 ## Current project state
@@ -69,16 +66,20 @@ Tabular (historical CSV)              Text (press, 24-48h pre-match)
 │   ├── news_{base,record,espn,foxsports,marca}.py   #   per-site adapters
 │   ├── news_assign.py            #   ledger -> per-match (match, document) join
 │   ├── wayback.py, http_cache.py, checkpoint.py   #   shared crawl infra
-│   └── twitter_collector.py      #   Bright Data-based, recent-seasons-only
+│   ├── twitter_twitterapiio.py   #   twitterapi.io-based, hybrid Latest+Top, full 2016-2024 history
+│   └── twitter_collector.py      #   Bright Data-based (account-only discovery), kept for later use
 ├── extract_news.py            # Runner: crawl ESPN/Récord/Fox Sports MX -> news_documents.jsonl
-├── extract_twitter.py         # Runner: collect 2023-2024 tweets -> twitter_documents.jsonl (needs BRIGHT_DATA_API_KEY, see below)
+├── extract_twitter.py         # Runner: collect tweets -> twitter_documents.jsonl (needs TWITTERAPI_IO_API_KEY, see below)
 ├── text_coverage_report.py    # Runner: per-source/per-year document coverage across the 350 matches
+├── export_text_embeddings.py  # Runner: news+twitter documents -> E_text per match -> text_embeddings.csv
+├── train_fusion.py            # Runner: E_tab + E_text -> E_fusion -> XGBoost, vs. same-subset tabular-only baseline
 └── data/
     ├── liga_mx/*.csv          # Raw match results, 2016-2024 (concatenated, deduplicated)
     ├── processed/
     │   ├── liga_mx_features.csv       # Output of feature_engineering.py, 2,813 matches x 57 columns
     │   ├── tabular_embeddings.csv     # Output of tabular_tower.py: id, date, teams, result, e_tab_0..63
-    │   └── tabular_tower_weights.pt   # Trained TabularTower weights
+    │   ├── tabular_tower_weights.pt   # Trained TabularTower weights
+    │   └── text_embeddings.csv        # Output of export_text_embeddings.py: id, date, teams, result, e_text_0..767
     └── raw_text/               # Output of the text-extraction pipeline (see below)
         ├── news_documents.jsonl, twitter_documents.jsonl   #   one row per (match, document)
         └── coverage_report.csv
@@ -106,7 +107,7 @@ A feature ablation ([ablation.py](ablation.py)) further shows where that signal 
 
 Takeaways: Elo contributes the single largest jump (long-run team strength is the strongest signal available); recent form adds a smaller further gain; venue-splitting adds the least, so it's a defensible but low-impact piece of the feature set. Draws are essentially unpredictable from these features alone — recall on D peaks at 10% with Elo alone and *drops* to 1% once the full feature set (including venue-splitting) is added, even as accuracy keeps ticking up. That's the accuracy-vs-recall gap in miniature: more features make the model incrementally better at calling H/A, which nudges accuracy up, while making it strictly worse at ever calling D. A known pattern in soccer-outcome modeling, and a plausible place for the text tower to add value later (media coverage of a "toss-up" match may carry signal these stats don't).
 
-**PyTorch Tabular Tower** ([tabular_tower.py](tabular_tower.py)) is now built: team IDs go through an `nn.Embedding` (raw integer IDs would mislead an MLP into treating team identity as an ordered magnitude, unlike a tree model), concatenated with the standardized continuous features, through an MLP trained with a temporary classification head (cross-entropy, early-stopped on a chronological validation split). The head is then discarded and the tower's penultimate layer is exported as a 64-dim `E_tab` per match, for every match in the dataset, to `data/processed/tabular_embeddings.csv` — the artifact the fusion step will consume once `E_text` exists. A `fusion_projection` layer (`Linear(64 → 128)`, matching `D`) is defined in the module but intentionally left untrained, since it has nothing to fuse against yet.
+**PyTorch Tabular Tower** ([tabular_tower.py](tabular_tower.py)) is now built: team IDs go through an `nn.Embedding` (raw integer IDs would mislead an MLP into treating team identity as an ordered magnitude, unlike a tree model), concatenated with the standardized continuous features, through an MLP trained with a temporary classification head (cross-entropy, early-stopped on a chronological validation split). The head is then discarded and the tower's penultimate layer is exported as a 64-dim `E_tab` per match, for every match in the dataset, to `data/processed/tabular_embeddings.csv` — the artifact the fusion step will consume once `E_text` exists, concatenated directly at its native 64-dim size (no projection layer; see Multimodal Fusion above).
 
 The tower's own classifier head gives a second, independent tabular-only comparison point:
 
@@ -123,15 +124,22 @@ Both beat the naive baseline. XGBoost wins on hard accuracy; the MLP is (margina
 **Text extraction pipeline** (`text_extraction/`, `extract_news.py`, `extract_twitter.py`) now provides the real per-match documents that `text_tower.py` consumes. Originally scoped as someone else's part; taken over in-house once the obvious approach ("scrape Twitter/X since 2016") turned out to hit a real blocker: X's native API only permits historical search on its Enterprise tier (~$42K/month), and the free tools that used to work around this are all dead as of 2026. Scoped to the 350 Club América matches (2016-2024):
 
 - **News** (ESPN, Récord, Fox Sports MX — Marca is bot-protected, opt-in/manual only): crawled once per site into a deduplicated article ledger, then joined against every match's 48h window in a separate, network-free step (an article can legitimately serve more than one match if two kickoffs are <48h apart). A live, page-by-page audit found Récord's apparently-deep archive (87+ pages) is actually only genuinely populated from ~January 2025 onward — likely a CMS migration artifact — so despite looking like the most reliable source, it contributes essentially nothing to a 2016-2024 dataset. ESPN and Fox Sports MX's live pages only expose ~10-20 recent items directly, so historical reach for both comes from walking Wayback Machine snapshots instead.
-- **Twitter/X**: no historical search attempted. Collected only for the 2023-2024 seasons (~70 matches), via [Bright Data](https://brightdata.com)'s Web Scraper API (`text_extraction/twitter_collector.py`) — a paid, browser-farm-backed scraping service. Three free/self-hosted approaches were tried first and each confirmed broken against X's current anti-bot defenses: `twikit` and its fork `twifork` both fail X's client-transaction request signing ("Couldn't get KEY_BYTE indices" — X changed its frontend bundle), and `snscrape`'s hardcoded GraphQL query-ID hash has since been rotated out by X (404). The collector submits an async "discover by keyword" job per match window via Bright Data's `/datasets/v3/trigger` + `/progress` + `/snapshot` endpoints, and classifies failures the same way the news pipeline does (transient — rate limit/5xx/network — gets backoff and retry; a config problem like a bad API key stops the run immediately rather than burning calls on a broken request); checkpoints per match; stops via a circuit breaker rather than silently producing an empty run.
-- Because Bright Data is a plain HTTP API rather than a logged-in browser session, `extract_twitter.py` runs from the main `.venv` (Python 3.9) like everything else — no separate environment needed (the earlier `twikit`-based version required an isolated Python 3.10+ `.venv-twitter`, since `twikit`'s own code uses `X | Y` union syntax incompatible with 3.9; that's now retired).
+- **Twitter/X**, via [twitterapi.io](https://twitterapi.io) (`text_extraction/twitter_twitterapiio.py`): genuine keyword + `since:`/`until:` date-range search, confirmed against the live API to actually support historical windows across the full 2016-2024 range — unlike everything tried before it. Three free/self-hosted approaches were tried first and confirmed broken against X's current anti-bot defenses: `twikit` and its fork `twifork` both fail X's client-transaction request signing ("Couldn't get KEY_BYTE indices"), and `snscrape`'s hardcoded GraphQL query-ID hash has been rotated out by X (404). [Bright Data](https://brightdata.com)'s Web Scraper API (`text_extraction/twitter_collector.py`) was tried next and works, but its X dataset turned out to only support discovery from a curated account list, not free-text search — kept in the repo for later use with a wider account list, but not the primary path.
+- **Hybrid per-match strategy**: "Club América" is high-volume enough that `since:`/`until:` only loosely bound results (reaching a specific 48h window can take 10-15+ pages of newer, out-of-window content first, verified directly) — so each match runs a `Latest` pass (chronological, up to 15 pages, early-stops once a tweet older than the window start is seen) followed by a `Top` pass (engagement-sorted, up to 4 pages) only if `Latest` came up thin. `Top` isn't chronologically ordered (verified: dates jump around across pages), so it's a small fixed-budget supplement to fill gaps cheaply, not a full sweep — and since it skews toward viral content rather than representative discourse, it stays secondary to `Latest`. A credit/time budget (`--credit-budget`/`--time-budget-minutes`) stops the whole run cleanly before ever exceeding what's been paid for, rather than crashing on a real 402 mid-match.
 - Both outputs land in `data/raw_text/{news,twitter}_documents.jsonl`, one row per (match, document), keyed by `match_id`/`match_date` — this is what feeds `TextTower.embed_match`'s document list per match. Sparse/zero-coverage matches are flagged by `text_coverage_report.py`, not dropped, matching `embed_match`'s own zero-vector cold-start handling.
 
-**Measured news coverage** (`extract_news.py` + `text_coverage_report.py`, full run over the 2023-2024 scope, Fox Sports MX and ESPN only — Récord found nothing in range as expected): 14 of 350 matches (4.0%) have at least one document overall; within the scope actually targeted, coverage is 6.8% for 2023 and 23.4% for 2024, 0% for 2016-2022 (outside every source's genuinely reachable range, as expected and now confirmed rather than assumed). Twitter collection hasn't run yet — it needs a Bright Data API key in `.env` (`BRIGHT_DATA_API_KEY`, see `.env.example`); the exact input field names the collector sends (`keyword`/`start_date`/`end_date`) are Bright Data's documented general convention for keyword discovery, not a worked example specific to the X Posts dataset, so a first pilot run is the real verification step (see `text_extraction/twitter_collector.py`'s `_trigger_job` docstring if it needs adjusting).
+**Measured coverage** (`extract_news.py` + `extract_twitter.py --source twitterapi_io --full-history` + `text_coverage_report.py`, full run over all 350 matches): **340/350 matches (97.1%) have at least one document overall**, almost entirely from Twitter (96.9% coverage on its own, vs. 4.0% for news). Per-year: 2017-2023 are all at 100%, 2024 at 97.9%, 2016 at 60.9% (the run's time budget ran out before reaching the earliest 2016 matches — a quick targeted follow-up would close this, not attempted due to a fundamental limit). Only 10 of 350 matches remain at zero coverage: 9 unattempted early-2016 matches plus one (2024-12-09) that was attempted and genuinely came up empty. This is a large jump from an earlier news-only measurement of 4.6% — the twitterapi.io pivot (after Bright Data's account-only discovery proved too narrow) is what made full-history coverage feasible at all.
 
-One thing still open, not yet decided: how the fusion projections (`fusion_projection` in `tabular_tower.py`, and its text-side counterpart) actually get trained once both embeddings exist for every match — a joint temporary classifier over the summed vector, mirroring how `E_tab`'s own head was trained, or something else.
+**Fusion mechanism decided**: concatenation, not the element-wise sum this README originally described. Advisor feedback in review flagged that sum is the non-standard choice here — it requires both embeddings to be trained into a genuinely comparable geometry first (which nothing in this pipeline does), it's not what any of the thesis's cited references use, and it discards information whenever tabular and textual signal partially cancel in a shared dimension. Concatenation avoids all three: it doesn't need matching dimensionality, has no parameters of its own to train, and preserves every dimension both towers produce for XGBoost's splits to use directly. The `fusion_projection` layer previously defined in `tabular_tower.py` (and its would-be text-side counterpart) is gone — there's nothing left to train before the final classifier.
 
-Everything below "Text Tower" in the architecture — dimensional alignment training, fusion, and the final classifier on `E_fusion` — is still pending, blocked on running Twitter collection (needs credentials) and wiring both extraction outputs through `text_tower.py`.
+**Fusion evaluated** ([export_text_embeddings.py](export_text_embeddings.py) + [train_fusion.py](train_fusion.py)): real per-match `E_text` is now exported for all 350 matches (`text_tower.py`'s device selection also picked up MPS support along the way, cutting the ~11,860-document embedding run to a few minutes on Apple Silicon). Scored against a same-subset `E_tab`-only baseline (comparing apples to apples — same 350 Club América matches, same chronological split, only variable is whether `E_text` is concatenated on):
+
+| | Accuracy | Precision (macro) | Recall (macro) | F1 (macro) | Log loss |
+|---|---|---|---|---|---|
+| `E_tab` only (64-dim), 350-match subset | 52.9% | 0.512 | 0.498 | 0.449 | **1.010** |
+| `E_fusion = [E_tab ; E_text]` (832-dim) | **57.1%** | **0.514** | **0.531** | **0.483** | 1.018 |
+
+Fusion helps overall (+4.3pts accuracy, +3.4pts recall/F1 macro), driven mostly by better H recall (76.7%→86.7%) and better A precision (41%→52%). It's a genuine but partial win, not reported as more than that: draw recall is unchanged at 9.5% in both rows — text did not help the one place the ablation flagged as its clearest opening — and log loss got slightly worse (1.010→1.018), so fusion trades a little calibration for better hard classification. Test set is only 70 matches, so treat these as a first measurement, not a precise estimate.
 
 ## Plan / progress tracker
 
@@ -145,19 +153,19 @@ Everything below "Text Tower" in the architecture — dimensional alignment trai
 - [x] PyTorch tabular tower (MLP) producing `E_tab`, exported per match
 - [x] RoBERTuito text tower encoder (frozen, head discarded, `[CLS]` extraction + mean-pooling) — tested on sample text, not yet wired to real match data
 - [x] Text extraction pipeline built and run: news adapters (ESPN/Récord/Fox Sports MX) — full 2023-2024 sweep done, 14/350 matches (4.0%) covered, measured not assumed
-- [ ] Twitter collection (`extract_twitter.py`) — built (via Bright Data), not yet run; needs a Bright Data API key in `.env` (manual signup step, outside this codebase)
-- [ ] Real per-match `E_text` export, keyed like `tabular_embeddings.csv` (wire `text_tower.py` to `data/raw_text/*.jsonl`)
-- [ ] Dimensional alignment (`Linear` projections) + fusion (`torch.add`) → `E_fusion`
-- [ ] Final classifier (XGBoost/LightGBM) on `E_fusion`
-- [ ] Compare multimodal fusion model against the tabular-only baselines above
+- [x] Twitter collection (`extract_twitter.py --source twitterapi_io --full-history`) — run over all 350 matches (2016-2024); 340/350 (97.1%) have real coverage (news + Twitter combined), 10 gaps remain (9 unattempted early-2016 matches, 1 genuinely empty)
+- [x] Real per-match `E_text` export, keyed like `tabular_embeddings.csv` (`export_text_embeddings.py`)
+- [x] Concatenation fusion (`[E_tab ; E_text]`) → 832-dim `E_fusion`
+- [x] Final classifier (XGBoost) on `E_fusion` (`train_fusion.py`)
+- [x] Compare fused model against a same-subset tabular-only baseline — accuracy 52.9%→57.1%, but draw recall unchanged and log loss slightly worse (see above)
 
 ## Interface between pipeline stages
 
 Two handoffs, both keyed by match so they compose as straight joins:
 
 1. **Extraction → text tower**: `data/raw_text/{news,twitter}_documents.jsonl`, one row per (match, document), columns `match_id, match_date, home_team, away_team, source, doc_type, doc_id, url, published_at, collected_at, author, title, text, lang, like_count, retweet_count, reply_count, html_cache_path`. `TextTower.embed_match()` takes this match's `text` values as a plain `list[str]`.
-2. **Text tower → fusion**: same shape as `tabular_embeddings.csv` — one row per match, `id`/`date` columns, plus a fixed-width embedding (`e_text_0..e_text_767` before projection, or post-projection at `D`). Not yet exported; `tabular_embeddings.csv` (`id, date, teams, result, e_tab_0..63`) is the pattern to match.
+2. **Text tower → fusion**: `data/processed/text_embeddings.csv`, same shape as `tabular_embeddings.csv` — one row per match, `id`/`date` columns, plus a fixed-width `e_text_0..e_text_767` embedding (no projection step — concatenated with `E_tab` at its native size). Exported by `export_text_embeddings.py`, scoped to the 350 Club América matches.
 
 ## Next up
 
-Both towers' mechanics are built (`tabular_tower.py`, `text_tower.py`), and news extraction has run end-to-end with real, measured coverage. Next: run `extract_twitter.py --pilot 10` once a Bright Data API key is in `.env`, to confirm the collector's request shape actually matches Bright Data's X Posts dataset before the full 70-match sweep; then export real per-match `E_text` (wiring `text_tower.py` to both extraction outputs), decide and train the fusion projections, then the final classifier on `E_fusion`, before detaching for XGBoost/LightGBM.
+The core pipeline is now complete end to end: both towers, text extraction, fusion, and a real evaluation against a tabular-only baseline. What's left is refinement rather than new architecture: (1) close the remaining 9-match 2016 coverage gap with a quick targeted `extract_twitter.py` follow-up if full 100% coverage matters; (2) the draw-recall/calibration finding is worth a deeper look — e.g. whether a different pooling strategy for multi-document matches, or simply more text volume, moves it; (3) average the feature-ablation numbers over multiple seeds (flagged as a known limitation in `paper.tex`'s Table II footnote) before treating them as final.
