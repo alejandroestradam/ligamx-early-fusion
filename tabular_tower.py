@@ -30,14 +30,11 @@ RANDOM_STATE = 42
 TEAM_EMBED_DIM = 8
 HIDDEN_DIM = 128
 EMBED_DIM = 64          # E_tab dimensionality
-PROJECTION_DIM = 128    # D, the shared fusion space (matches the text tower's target)
 MAX_EPOCHS = 200
 PATIENCE = 20
 BATCH_SIZE = 64
 LEARNING_RATE = 1e-3
 WEIGHT_DECAY = 1e-4
-
-torch.manual_seed(RANDOM_STATE)
 
 CONTINUOUS_COLUMNS = [
     'home_elo_pre_match', 'away_elo_pre_match', 'elo_diff',
@@ -72,12 +69,6 @@ class TabularTower(nn.Module):
             nn.ReLU(),
         )
         self.classifier = nn.Linear(EMBED_DIM, 3)
-        # Projection into the shared D-dim fusion space. Left untrained
-        # here: it has nothing to fuse against yet (no text tower), so
-        # training it now would just bake in an arbitrary rotation. It's
-        # defined so the module's shape already matches the architecture
-        # and is ready to be trained jointly once E_text exists.
-        self.fusion_projection = nn.Linear(EMBED_DIM, PROJECTION_DIM)
 
     def embed(self, home_id, away_id, continuous):
         team_vec = torch.cat([self.team_embedding(home_id), self.team_embedding(away_id)], dim=1)
@@ -95,9 +86,18 @@ def make_tensors(df, mean, std):
     return home_id, away_id, continuous, labels
 
 
-def main():
-    df = load_features()
-    num_teams = int(pd.concat([df['home_team_id'], df['away_team_id']]).max()) + 1
+def train_and_evaluate_mlp(df, num_teams, random_state=RANDOM_STATE):
+    """Train the tower's own head on the chronological split and evaluate
+    it, exactly as main() used to inline. random_state reseeds weight
+    init, dropout, and the DataLoader's shuffle order, so callers can
+    average metrics over several runs the same way modeling.py's XGBoost
+    baseline does via its own random_state parameter (see
+    tabular_tower_significance.py).
+
+    Returns (model, mean, std, metrics) — mean/std are the fit-split
+    standardization stats, needed by callers that go on to export E_tab.
+    """
+    torch.manual_seed(random_state)
 
     split_idx = int(len(df) * (1 - TEST_FRACTION))
     train_df, test_df = df.iloc[:split_idx], df.iloc[split_idx:]
@@ -144,7 +144,6 @@ def main():
         else:
             epochs_without_improvement += 1
             if epochs_without_improvement >= PATIENCE:
-                print(f'Early stopping at epoch {epoch} (best val loss {best_val_loss:.4f})')
                 break
 
     model.load_state_dict(best_state)
@@ -167,10 +166,28 @@ def main():
         test_labels.numpy(), test_pred.numpy(), labels=[0, 1, 2], zero_division=0
     )
 
-    print(f'\nTabularTower (MLP head) test accuracy: {accuracy:.4f}, log loss: {log_loss:.4f}')
-    print(f'Precision (macro): {precision_macro:.4f}, recall (macro): {recall_macro:.4f}, '
-          f'F1 (macro): {f1_macro:.4f}')
-    print(f'Recall per class (H, D, A): {recall_per_class}')
+    metrics = {
+        'accuracy': accuracy,
+        'log_loss': log_loss,
+        'precision_macro': precision_macro,
+        'recall_macro': recall_macro,
+        'f1_macro': f1_macro,
+        'recall_per_class': dict(zip('HDA', recall_per_class)),
+    }
+    return model, mean, std, metrics
+
+
+def main():
+    df = load_features()
+    num_teams = int(pd.concat([df['home_team_id'], df['away_team_id']]).max()) + 1
+
+    model, mean, std, metrics = train_and_evaluate_mlp(df, num_teams)
+
+    print(f'\nTabularTower (MLP head) test accuracy: {metrics["accuracy"]:.4f}, '
+          f'log loss: {metrics["log_loss"]:.4f}')
+    print(f'Precision (macro): {metrics["precision_macro"]:.4f}, '
+          f'recall (macro): {metrics["recall_macro"]:.4f}, F1 (macro): {metrics["f1_macro"]:.4f}')
+    print(f'Recall per class (H, D, A): {metrics["recall_per_class"]}')
 
     # Extract E_tab for every match in the dataset (train+test) — the
     # artifact the eventual fusion step consumes, so it covers the full

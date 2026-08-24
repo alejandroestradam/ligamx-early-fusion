@@ -26,16 +26,26 @@ def load_features():
     return df.sort_values('date').reset_index(drop=True)
 
 
-def train_and_evaluate(df, feature_columns):
+def train_and_evaluate(df, feature_columns, random_state=RANDOM_STATE, split_idx=None):
     """Chronological split, regularized XGBoost, evaluated against the
     majority-class baseline. Returns a dict of metrics so callers can
     print a full report (train_baseline.py) or tabulate several runs
     side by side (ablation.py).
+
+    random_state is exposed (default unchanged) so significance_test.py
+    can re-run the same chronological split under several seeds to
+    separate a genuine effect from XGBoost's own training stochasticity
+    (subsample/colsample_bytree draw different rows/columns per seed).
+
+    split_idx overrides the default 80/20 TEST_FRACTION cut with an
+    explicit row count for train_fusion_walkforward.py's expanding-window
+    folds, where each fold's train/test boundary is a specific date, not
+    a fixed ratio of that fold's row count.
     """
     X = df[feature_columns]
     y = df['result'].map(RESULT_TO_LABEL)
 
-    split_idx = int(len(df) * (1 - TEST_FRACTION))
+    split_idx = split_idx if split_idx is not None else int(len(df) * (1 - TEST_FRACTION))
     X_train, X_test = X.iloc[:split_idx], X.iloc[split_idx:]
     y_train, y_test = y.iloc[:split_idx], y.iloc[split_idx:]
 
@@ -66,7 +76,7 @@ def train_and_evaluate(df, feature_columns):
         min_child_weight=5,
         eval_metric='mlogloss',
         early_stopping_rounds=30,
-        random_state=RANDOM_STATE,
+        random_state=random_state,
     )
     model.fit(X_fit, y_fit, eval_set=[(X_val, y_val)], verbose=False)
 
