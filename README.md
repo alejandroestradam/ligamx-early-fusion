@@ -103,11 +103,17 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-Text collection requires a `twitterapi.io` API key:
+[TwitterAPI.io](https://twitterapi.io/) discontinued the original keyword search on 2026-12-19.
+The legacy default returns HTTP 410 even with a new key. For an optional paid alternative,
+set `BLIPBIRD_API_KEY` separately and explicitly choose `--source blipbird` as shown below.
+The request budget caps attempts including retries, not dollars. Each search page can cost
+money even when empty. Use timezone-aware match dates for the UTC window check. The old credit budget does not apply. Historical coverage may differ.
 
-```bash
-echo "TWITTERAPI_IO_API_KEY=your-key-here" > .env
-```
+The keyword collectors reuse completed match IDs and append to the same document file.
+Raw Blipbird responses have a separate `_blipbird.json` suffix. If the budget runs out mid-match,
+that match is not marked complete and its pages may be billed again on the next run.
+For a separate experiment, start in a clean data directory with the engineered features.
+Bright Data's account-based collection is unchanged.
 
 ## Reproducing the Results
 
@@ -119,7 +125,7 @@ python tabular_tower_significance.py         # Table I, MLP row (10-run average)
 python ablation_significance.py              # Table II
 
 # Text pipeline (Club América case study)
-python extract_twitter.py --source twitterapi_io --full-history
+python extract_twitter.py --source blipbird --pilot 1 --request-budget 19  # paid, one match
 python export_text_embeddings.py             # or export_text_embeddings_cleaned.py + export_text_embeddings_pca.py
 
 # Fusion evaluation
